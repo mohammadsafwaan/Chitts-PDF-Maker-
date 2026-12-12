@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>N-Up Imposer</title>
+<meta name="claude:search" content="A PDF N-up imposition and gang-printing tool. Upload PDFs, set sheet, grid, duplex, copies, page numbers and cut lines, preview each sheet and download a print-ready PDF.">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<style>
+:root{--bg:#e4e8ec;--panel:#fff;--ink:#17202b;--mut:#5b6878;--line:#c5ced8;--acc:#0077a8;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10161d;--panel:#19222c;--ink:#e6edf4;--mut:#93a2b3;--line:#334150;--acc:#35c3f0;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10161d;--panel:#19222c;--ink:#e6edf4;--mut:#93a2b3;--line:#334150;--acc:#35c3f0;color-scheme:dark}
+body{background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;display:grid;gap:8px}
+body h2{font-weight:700}label{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--mut)}
+input:not([type=checkbox]):not([type=range]),body select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:4px 7px;width:9rem}
+input,select,button{accent-color:var(--acc)}body button{border:1px solid var(--line);border-radius:6px;padding:5px 12px}
+button:disabled{opacity:.4}:focus-visible{outline:2px solid var(--acc)}
+canvas{max-width:100%;max-height:68vh;background:#fff;box-shadow:0 2px 14px #0004}
+</style></head>
+<body>
+<header class="flex flex-wrap justify-between items-center gap-2 p-4">
+<h1 class="text-2xl font-black">⌖ N-Up Imposer</h1>
+<span class="text-xs" style="color:var(--acc)">● 100% Offline &amp; Private — Processed in Browser</span></header>
+<main class="grid gap-4 px-4 pb-4 lg:grid-cols-[340px_1fr] items-start">
+<div class="grid gap-3">
+<section><h2>Upload</h2>
+<div id="drop" tabindex="0" role="button" class="border-2 border-dashed rounded-lg p-5 text-center cursor-pointer" style="border-color:var(--acc)">Drop PDFs here or click to choose</div>
+<input id="file" type="file" accept="application/pdf" multiple hidden>
+<div id="list" class="text-xs grid gap-1"></div></section>
+<section><h2>Sheet and grid</h2>
+<label>Sheet<select id="preset"><option value="640,900">SRA1 640×900</option><option value="841,1189">A0</option><option value="594,841">A1</option><option value="420,594">A2</option><option value="297,420">A3</option><option value="">Custom mm</option></select></label>
+<label>Width mm<input id="W" type="number" value="640"></label><label>Height mm<input id="H" type="number" value="900"></label>
+<label>Cell width mm<input id="cw" type="number" value="210"></label><label>Cell height mm<input id="ch" type="number" value="297"></label>
+<label>Columns<input id="cols" type="number" min="1" value="3"></label><label>Rows<input id="rows" type="number" min="1" value="3"></label>
+<button id="fit">Auto-Calculate Max Fit</button></section>
+<section><h2>Print and duplex</h2>
+<label>Sides<select id="duplex"><option value="1">Double-sided</option><option value="">Single-sided</option></select></label>
+<label>Flip<select id="flip"><option value="long">Long edge (left-right)</option><option value="short">Short edge (top-bottom)</option></select></label>
+<label>Collated copies<input id="copies" type="number" min="1" max="100" value="1"></label>
+<label>Pack copies onto empty slots<input id="pack" type="checkbox"></label></section>
+<section><h2>Page numbers and cut guides</h2>
+<label>Page numbers<input id="num" type="checkbox"></label>
+<label>Style<select id="style"><option value="n">1</option><option value="of">1 / N</option><option value="page">Page 1 of N</option></select></label>
+<label>Position<select id="pos"><option value="c">Bottom center</option><option value="r">Bottom right</option><option value="o">Outer corners</option></select></label>
+<label>Font size pt<input id="size" type="number" value="10" min="4"></label>
+<label>Margin mm<input id="margin" type="number" value="8" min="0"></label>
+<label>Skip page 1 (cover)<input id="skip" type="checkbox"></label>
+<label>Cut lines (occupied slots only)<input id="cuts" type="checkbox" checked></label>
+<label>Safe scale <b id="sv">100%</b><input id="safe" type="range" min="95" max="100" step="0.5" value="100"></label></section>
+</div>
+<section class="lg:sticky lg:top-2">
+<div id="sum" role="status" class="text-lg font-bold">Add a PDF to see your sheets.</div>
+<div class="flex flex-wrap gap-2 items-center">
+<button id="prev">Previous</button><span id="pg"></span><button id="next">Next</button>
+<button id="dl" class="ml-auto font-bold" style="background:var(--acc);color:var(--panel)" disabled>Download Print-Ready PDF</button></div>
+<div id="view" class="flex flex-wrap gap-4 justify-center items-start py-3"></div>
+</section></main>
+<script>
+const {PDFDocument,StandardFonts,rgb,degrees}=PDFLib, MM=72/25.4, $=id=>document.getElementById(id);
+const val=(id,min=0,max=1e5)=>Math.min(max,Math.max(min,+$(id).value||min));
+let files=[],norm=null,sheet=0,ver=0,timer,queue=Promise.resolve();
+
+async function add(list){
+  for(const f of list){
+    try{
+      const bytes=await f.arrayBuffer(), d=await PDFDocument.load(bytes), p=d.getPage(0), b=p.getCropBox();
+      let w=b.width/MM,h=b.height/MM; if(p.getRotation().angle%180)[w,h]=[h,w];
+      if(!files.length){$('cw').value=Math.round(w*2)/2;$('ch').value=Math.round(h*2)/2}
+      files.push({name:f.name,bytes,count:d.getPageCount(),w,h});
+    }catch(e){alertMsg(`Could not read ${f.name}. Remove any password protection and try again.`)}
+  }
+  listFiles();rebuild();
+}
+const alertMsg=t=>$('sum').textContent=t;
+function listFiles(){
+  $('list').replaceChildren(...files.map((f,i)=>{
+    const d=document.createElement('div'),s=document.createElement('span'),x=document.createElement('button');
+    d.className='flex justify-between gap-2';s.className='break-all';
+    s.textContent=`${f.name}: ${f.count} pages, ${f.w.toFixed(1)}×${f.h.toFixed(1)} mm`;
+    x.textContent='Remove';x.onclick=()=>{files.splice(i,1);listFiles();rebuild()};
+    d.append(s,x);return d}));
+}
+
+// Step 1: upright copies of every original page, numbered once
+async function build(){
+  if(!files.length)return null;
+  const out=await PDFDocument.create(),font=await out.embedFont(StandardFonts.Helvetica);
+  const N=files.reduce((a,f)=>a+f.count,0);let n=0;
+  for(const f of files){
+    const src=await PDFDocument.load(f.bytes);
+    for(const p of src.getPages()){
+      n++;
+      const b=p.getCropBox(),r=((p.getRotation().angle%360)+360)%360,side=r%180;
+      const w=side?b.height:b.width,h=side?b.width:b.height,q=out.addPage([w,h]);
+      q.drawRectangle({x:0,y:0,width:w,height:h,color:rgb(1,1,1)});
+      if(p.node.Contents()){
+        const e=await out.embedPage(p,{left:b.x,bottom:b.y,right:b.x+b.width,top:b.y+b.height});
+        q.drawPage(e,{x:r==180||r==270?w:0,y:r==90||r==180?h:0,rotate:degrees(-r)});
+      }
+      if($('num').checked&&!(n==1&&$('skip').checked)){
+        const s=$('style').value,t=s=='n'?`${n}`:s=='of'?`${n} / ${N}`:`Page ${n} of ${N}`;
+        const z=val('size',4),m=val('margin')*MM,tw=font.widthOfTextAtSize(t,z),pos=$('pos').value;
+        const x=pos=='c'?(w-tw)/2:pos=='o'&&n%2==0?m:w-m-tw;
+        q.drawText(t,{x,y:m,size:z,font});
+      }
+    }
+  }
+  const bytes=await out.save();
+  const view=await pdfjsLib.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;
+  return {bytes,view,N,thumbs:new Map()};
+}
+function rebuild(){
+  const v=++ver;$('dl').disabled=true;clearTimeout(timer);
+  timer=setTimeout(async()=>{
+    alertMsg('Processing…');
+    try{const r=await build();if(v!=ver)return;norm=r;draw()}
+    catch(e){if(v==ver){norm=null;alertMsg('Processing failed: '+e.message)}}
+  },200);
+}
+
+// Steps 2–4: copies, padding, duplex mirroring
+function layout(){
+  const cols=Math.floor(val('cols',1,50)),rows=Math.floor(val('rows',1,50)),slots=cols*rows;
+  const dup=!!$('duplex').value,per=slots*(dup?2:1),K=Math.floor(val('copies',1,100)),stream=[];
+  const pad=m=>{while(stream.length%m)stream.push(null)};
+  for(let k=0;k<K;k++){
+    for(let i=0;i<norm.N;i++)stream.push(i);
+    if(!$('pack').checked)pad(per);else if(dup)pad(2); // each copy starts on a front
+  }
+  pad(per);
+  const sheets=[];
+  for(let s=0;s<stream.length;s+=per){
+    const c=stream.slice(s,s+per);
+    if(!dup){sheets.push([c]);continue}
+    const front=c.filter((_,i)=>i%2==0),even=c.filter((_,i)=>i%2),back=Array(slots);
+    even.forEach((p,i)=>{
+      let r=Math.floor(i/cols),x=i%cols;
+      if($('flip').value=='long')x=cols-1-x;else r=rows-1-r;
+      back[r*cols+x]=p});
+    sheets.push([front,back]);
+  }
+  const W=val('W',10,5000),H=val('H',10,5000),cw=val('cw',1),ch=val('ch',1);
+  return {cols,rows,slots,dup,K,sheets,W,H,cw,ch,left:(W-cols*cw)/2,top:(H-rows*ch)/2,
+    fits:cols*cw<=W+.01&&rows*ch<=H+.01};
+}
+// A slot gets cut lines when either side of the paper has content
+const used=(sh,i,L)=>{
+  if(sh[0][i]!=null)return true;
+  if(!L.dup)return false;
+  let r=Math.floor(i/L.cols),x=i%L.cols;
+  if($('flip').value=='long')x=L.cols-1-x;else r=L.rows-1-r;
+  return sh[1][r*L.cols+x]!=null};
+const usedSide=(sh,side,i,L)=>{
+  if(!side)return used(sh,i,L);
+  let r=Math.floor(i/L.cols),x=i%L.cols;
+  if($('flip').value=='long')x=L.cols-1-x;else r=L.rows-1-r;
+  return used(sh,r*L.cols+x,L)};
+
+function thumb(doc,i){
+  if(!doc.thumbs.has(i))doc.thumbs.set(i,queue=queue.catch(()=>{}).then(async()=>{
+    const p=await doc.view.getPage(i+1),vp=p.getViewport({scale:320/p.getViewport({scale:1}).width});
+    const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;
+    await p.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;return c}));
+  return doc.thumbs.get(i);
+}
+// Step 5 preview
+let drawing=0;
+async function draw(){
+  $('sv').textContent=$('safe').value+'%';
+  if(!norm){$('view').replaceChildren();$('pg').textContent='';$('dl').disabled=true;alertMsg('Add a PDF to see your sheets.');return}
+  const id=++drawing,doc=norm,L=layout();sheet=Math.max(0,Math.min(sheet,L.sheets.length-1));
+  const k=900/Math.max(L.W,L.H),safe=val('safe',95,100)/100,sh=L.sheets[sheet],figs=[];
+  for(const [side,page] of sh.entries()){
+    const fig=document.createElement('figure'),c=document.createElement('canvas'),g=c.getContext('2d');
+    fig.className='text-center flex-1 min-w-[240px]';c.width=L.W*k;c.height=L.H*k;c.className='mx-auto';
+    fig.append(`Sheet ${sheet+1} ${side?'Back':'Front'}`,c);
+    g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+    for(let i=0;i<L.slots;i++){
+      const p=page[i],x=(L.left+(i%L.cols)*L.cw)*k,y=(L.top+Math.floor(i/L.cols)*L.ch)*k,w=L.cw*k,h=L.ch*k;
+      if(p!=null){
+        const t=await thumb(doc,p);if(id!=drawing)return;
+        const s=Math.min(w/t.width,h/t.height)*safe;
+        g.drawImage(t,x+(w-t.width*s)/2,y+(h-t.height*s)/2,t.width*s,t.height*s);
+      }
+      if($('cuts').checked&&usedSide(sh,side,i,L)){g.setLineDash([6,4]);g.strokeStyle='#999';g.strokeRect(x,y,w,h)}
+      const label=p==null?'Blank':`P.${p+1}${side?' (Back)':''}`;
+      g.font='bold 18px system-ui';
+      g.fillStyle=p==null?'#8a94a0':side?'#b0136b':'#0077a8';
+      g.fillRect(x+4,y+4,g.measureText(label).width+10,24);
+      g.fillStyle='#fff';g.fillText(label,x+9,y+22);
+    }
+    figs.push(fig);
+  }
+  $('view').replaceChildren(...figs);
+  $('pg').textContent=`Sheet ${sheet+1} of ${L.sheets.length}`;
+  $('prev').disabled=!sheet;$('next').disabled=sheet==L.sheets.length-1;
+  const opt=$('preset').selectedOptions[0].text.split(' ')[0],s=L.sheets.length;
+  alertMsg(L.fits?`${doc.N*L.K} pages → ${s} ${opt} sheet${s>1?'s':''}${L.dup?' front & back':', one side'}`
+    :'The grid is larger than the sheet. Reduce columns, rows or cell size, or use Max Fit.');
+  $('dl').disabled=!L.fits;
+}
+
+// Step 5 export
+async function save(){
+  $('dl').disabled=true;
+  try{
+    const L=layout(),out=await PDFDocument.create(),src=await PDFDocument.load(norm.bytes);
+    const pages=await out.embedPages(src.getPages()),safe=val('safe',95,100)/100;
+    for(const sh of L.sheets)for(const [side,page] of sh.entries()){
+      const q=out.addPage([L.W*MM,L.H*MM]);
+      for(let i=0;i<L.slots;i++){
+        const x=(L.left+(i%L.cols)*L.cw)*MM,y=(L.H-L.top-(Math.floor(i/L.cols)+1)*L.ch)*MM,w=L.cw*MM,h=L.ch*MM;
+        if(page[i]!=null){
+          const e=pages[page[i]],s=Math.min(w/e.width,h/e.height)*safe;
+          q.drawPage(e,{x:x+(w-e.width*s)/2,y:y+(h-e.height*s)/2,xScale:s,yScale:s});
+        }
+        if($('cuts').checked&&usedSide(sh,side,i,L))
+          q.drawRectangle({x,y,width:w,height:h,borderColor:rgb(.65,.65,.65),borderWidth:.4,borderDashArray:[4,3]});
+      }
+    }
+    const data=new Blob([await out.save()],{type:'application/pdf'}),filename='imposed-print-ready.pdf';
+    const host=window.claude?.use?await window.claude.use('downloads'):null;
+    if(host)await host.save({filename,data});
+    else{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)}
+    $('dl').disabled=false;
+  }catch(e){alertMsg('Download did not finish: '+(e.message||e.code));$('dl').disabled=false}
+}
+
+$('drop').onclick=()=>$('file').click();
+$('drop').onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();$('file').click()}};
+$('file').onchange=e=>{add([...e.target.files]);e.target.value=''};
+window.ondragover=e=>e.preventDefault();
+window.ondrop=e=>{e.preventDefault();add([...e.dataTransfer.files].filter(f=>/\.pdf$/i.test(f.name)))};
+$('preset').onchange=e=>{if(e.target.value)[$('W').value,$('H').value]=e.target.value.split(',');draw()};
+$('fit').onclick=()=>{$('cols').value=Math.max(1,Math.floor((val('W')+.01)/val('cw',1)));$('rows').value=Math.max(1,Math.floor((val('H')+.01)/val('ch',1)));draw()};
+for(const id of ['W','H','cw','ch','cols','rows','duplex','flip','copies','pack','cuts','safe'])
+  $(id).oninput=()=>{if(id=='W'||id=='H')$('preset').value='';draw()};
+for(const id of ['num','style','pos','size','margin','skip'])$(id).oninput=rebuild;
+$('prev').onclick=()=>{sheet--;draw()};$('next').onclick=()=>{sheet++;draw()};
+$('dl').onclick=save;
+</script></body></html>
